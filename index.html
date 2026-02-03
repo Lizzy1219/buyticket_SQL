@@ -1,0 +1,359 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>BuyTicket - 最佳購票體驗</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700&display=swap" rel="stylesheet">
+    <style>
+        body { font-family: 'Noto Sans TC', sans-serif; background-color: #f8fafc; }
+        .seat { width: 36px; height: 36px; border-radius: 6px; cursor: pointer; transition: all 0.2s; display: flex; align-items: center; justify-content: center; font-size: 10px; font-weight: bold; color: transparent; user-select: none; }
+        .seat:hover { transform: scale(1.2); color: white; box-shadow: 0 4px 6px rgba(0,0,0,0.1); z-index: 10; }
+        .seat.available { background-color: #fff; border: 1px solid #cbd5e1; color: #94a3b8; }
+        .seat.available:hover { border-color: #2563eb; background-color: #eff6ff; color: #2563eb; }
+        .seat.selected { background-color: #2563eb; border: 1px solid #2563eb; color: white; animation: pop 0.3s cubic-bezier(0.175, 0.885, 0.32, 1.275); }
+        .seat.sold { background-color: #e2e8f0; border: 1px solid #cbd5e1; color: #cbd5e1; cursor: not-allowed; }
+        .seat.sold:hover { transform: none; box-shadow: none; background-color: #e2e8f0; color: #cbd5e1; }
+        .seat.held { background-color: #fef3c7; border: 1px solid #f59e0b; color: #d97706; cursor: not-allowed; }
+        .screen { height: 40px; width: 80%; margin: 0 auto 30px; background: linear-gradient(180deg, #94a3b8 0%, rgba(255,255,255,0) 100%); transform: perspective(300px) rotateX(-5deg); border-radius: 4px; text-align: center; line-height: 40px; color: #fff; opacity: 0.5; letter-spacing: 4px; }
+        @keyframes pop { 0% { transform: scale(0.8); } 100% { transform: scale(1); } }
+        .fade-in { animation: fadeIn 0.4s ease-out; }
+        @keyframes fadeIn { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
+    </style>
+</head>
+<body>
+    <div id="app" class="min-h-screen flex flex-col"></div>
+
+    <script>
+        // ==========================================
+        // API 初始化
+        // ==========================================
+        const API_URL = '/api';
+
+        const headers = {
+            "Content-Type": "application/json",
+            "ngrok-skip-browser-warning": "true"
+        };
+
+        // 場地排版
+        const VENUE_CONFIG = {
+            '台北小巨蛋': { cols: 12 },
+            '臺北大巨蛋': { cols: 16 },
+            '高雄流行音樂中心': { cols: 10 }
+        };
+
+        // 應用程式狀態
+        let state = {
+            user: null, 
+            page: 'home', 
+            currentConcert: null,
+            selectedSeats: [], 
+            purchasedTickets: [], 
+            concerts: [],
+            seatsData: {}, 
+            isLoading: false
+        };
+
+        // ==========================================
+        // API 呼叫
+        // ==========================================
+
+        async function fetchEvents() {
+            try {
+                const res = await fetch(`${API_URL}/events`, { headers: headers });
+                
+                if (!res.ok) throw new Error('無法取得活動列表');
+                
+                const data = await res.json(); 
+                state.concerts = data;
+                render();
+            } catch (err) {
+                console.error(err);
+                alert("連線失敗：請檢查 API_URL 是否正確，或 server.js 是否已啟動？\n錯誤訊息：" + err.message);
+            }
+        }
+
+        async function fetchSeats(eventId) {
+            try {
+                const res = await fetch(`${API_URL}/seats/${eventId}`, { headers: headers });
+                if (!res.ok) throw new Error('無法取得座位表');
+                const data = await res.json();
+                
+                let cols = 10; 
+                if (state.currentConcert && VENUE_CONFIG[state.currentConcert.venue]) {
+                    cols = VENUE_CONFIG[state.currentConcert.venue].cols;
+                } else if (data.length > 0) {
+                    cols = data.reduce((max, s) => Math.max(max, s.col_no), 0);
+                }
+
+                state.seatsData[eventId] = { list: data, cols: cols };
+            } catch (err) {
+                console.error(err);
+                alert("座位載入失敗");
+            }
+        }
+
+        async function fetchMyTickets() {
+            if (!state.user) return;
+            try {
+                const res = await fetch(`${API_URL}/tickets/${state.user}`, { headers: headers });
+                if (!res.ok) throw new Error('讀取票券失敗');
+                const data = await res.json();
+                state.purchasedTickets = data;
+                render();
+            } catch (err) {
+                console.error(err);
+            }
+        }
+
+        // ==========================================
+        // 使用者互動
+        // ==========================================
+
+        window.navigateTo = function(page) {
+            state.page = page;
+            render();
+            window.scrollTo(0, 0);
+            
+            if (page === 'home') fetchEvents();
+            if (page === 'my-tickets') fetchMyTickets();
+        }
+
+        window.selectConcert = async function(eventId) {
+            state.isLoading = true;
+            render();
+            
+            const concert = state.concerts.find(c => c.event_id === eventId);
+            state.currentConcert = concert;
+            state.selectedSeats = [];
+            
+            await fetchSeats(eventId);
+            
+            state.page = 'seat-selection';
+            state.isLoading = false;
+            render();
+        }
+
+        window.handleLogin = async function() {
+            const username = document.getElementById('login-name').value.trim();
+            const password = document.getElementById('login-password').value.trim();
+            if (!username || !password) return alert("請輸入帳號與密碼");
+
+            const btn = document.querySelector('button[onclick="handleLogin()"]');
+            btn.innerText = "驗證中...";
+            btn.disabled = true;
+
+            try {
+                const res = await fetch(`${API_URL}/login`, {
+                    method: 'POST',
+                    headers: headers,
+                    body: JSON.stringify({ user_id: username, password: password })
+                });
+                const result = await res.json();
+
+                if (result.success) {
+                    alert(result.message || "登入成功！");
+                    state.user = username;
+                    window.navigateTo('home');
+                } else {
+                    alert("登入失敗：" + result.message);
+                    document.getElementById('login-password').value = '';
+                }
+            } catch (err) {
+                alert("系統錯誤：" + err.message);
+            } finally {
+                if(btn) { btn.innerText = "登入"; btn.disabled = false; }
+            }
+        }
+
+        window.logout = function() {
+            state.user = null;
+            state.selectedSeats = [];
+            state.purchasedTickets = [];
+            window.navigateTo('home');
+        }
+
+        window.toggleSeat = function(seatId) {
+            const seatData = state.seatsData[state.currentConcert.event_id];
+            const seat = seatData.list.find(s => s.seat_id === seatId);
+            
+            if (!seat) return;
+            if (seat.status !== 'available') return alert('此座位無法選擇！');
+
+            const existingIndex = state.selectedSeats.findIndex(s => s.seat_id === seat.seat_id);
+            if (existingIndex === -1) {
+                if (state.selectedSeats.length >= 4) return alert("每人限購 4 張！");
+                state.selectedSeats.push(seat);
+            } else {
+                state.selectedSeats.splice(existingIndex, 1);
+            }
+            render(); 
+        }
+
+        window.proceedToCheckout = function() {
+            if (!state.user) {
+                alert("請先登入會員！");
+                window.navigateTo('login');
+                return;
+            }
+            window.navigateTo('checkout');
+        }
+
+        window.handleCheckout = async function(e) {
+            e.preventDefault();
+            
+            // 抓取使用者輸入的購票資料
+            const userPhone = document.getElementById('user-phone').value;
+            const userEmail = document.getElementById('user-email').value;
+            const paymentMethod = document.querySelector('input[name="payment"]:checked')?.value;
+
+            if (!paymentMethod) return alert("請選擇付款方式！");
+
+            const btn = e.target.querySelector('button[type="submit"]');
+            btn.innerText = "正在連線銀行與售票系統...";
+            btn.disabled = true;
+
+            const seatIds = state.selectedSeats.map(s => s.seat_id);
+
+            try {
+                // 發送給後端 API
+                const res = await fetch(`${API_URL}/buy`, {
+                    method: 'POST',
+                    headers: headers,
+                    body: JSON.stringify({
+                        user_id: state.user,
+                        event_id: state.currentConcert.event_id,
+                        seats: seatIds,
+                        payment_method: paymentMethod,
+                        total_price: state.selectedSeats.reduce((sum, s) => sum + s.price, 0),
+                        user_phone: userPhone, 
+                        user_email: userEmail
+                    })
+                });
+
+                const result = await res.json();
+
+                if (result.success) {
+                    console.log("✅ 購票成功！");
+                    state.selectedSeats = [];
+                    await fetchSeats(state.currentConcert.event_id);
+                    window.navigateTo('success');
+                } else {
+                    throw new Error(result.message);
+                }
+            } catch (error) {
+                console.error("購票失敗", error);
+                alert(`購票失敗：${error.message}`);
+                await fetchSeats(state.currentConcert.event_id);
+                window.navigateTo('seat-selection');
+            } finally {
+                if(btn) { btn.innerText = "確認付款"; btn.disabled = false; }
+            }
+        }
+
+        window.handleRefund = async function(ticketId) {
+            if (!confirm("確定要退票嗎？這將釋放座位給其他使用者。")) return;
+            
+            const btn = document.getElementById(`refund-btn-${ticketId}`);
+            if(btn) { btn.innerText = "..."; btn.disabled = true; }
+
+            try {
+                const res = await fetch(`${API_URL}/refund`, {
+                    method: 'POST',
+                    headers: headers,
+                    body: JSON.stringify({ ticket_id: ticketId })
+                });
+                
+                const result = await res.json();
+                if (result.success) {
+                    alert("退票成功！");
+                    fetchMyTickets(); 
+                } else {
+                    throw new Error(result.message);
+                }
+            } catch (err) {
+                alert("退票失敗：" + err.message);
+                if(btn) btn.disabled = false;
+            }
+        }
+
+        // ==========================================
+        // UI 渲染
+        // ==========================================
+
+        function render() {
+            const app = document.getElementById('app');
+            app.innerHTML = ''; 
+            app.appendChild(createNavbar());
+            
+            if (state.isLoading) {
+                const loader = document.createElement('div');
+                loader.className = "fixed inset-0 bg-white/80 z-50 flex items-center justify-center";
+                loader.innerHTML = `<div class="text-xl font-bold text-blue-600">正在讀取 SQL Server 資料...</div>`;
+                app.appendChild(loader);
+            }
+
+            const main = document.createElement('main');
+            main.className = 'flex-grow w-full max-w-7xl mx-auto px-4 py-8 fade-in';
+            
+            switch(state.page) {
+                case 'home': main.appendChild(renderHomePage()); break;
+                case 'seat-selection': main.appendChild(renderSeatSelectionPage()); break;
+                case 'checkout': main.appendChild(renderCheckoutPage()); break;
+                case 'success': main.appendChild(renderSuccessPage()); break;
+                case 'login': main.appendChild(renderLoginPage()); break;
+                case 'my-tickets': main.appendChild(renderMyTicketsPage()); break;
+            }
+            app.appendChild(main);
+            app.appendChild(createFooter());
+        }
+
+        function createNavbar() {
+            const nav = document.createElement('nav');
+            nav.className = 'bg-white shadow-sm sticky top-0 z-50';
+            nav.innerHTML = `
+                <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8"><div class="flex justify-between h-16"><div class="flex items-center gap-2 cursor-pointer" onclick="navigateTo('home')"><span class="text-2xl font-bold text-blue-600 tracking-tight">BuyTicket<span class="text-yellow-500">!</span></span></div><div class="flex items-center space-x-2 md:space-x-4">
+                             ${state.user 
+                                ? `<button onclick="navigateTo('my-tickets')" class="text-slate-600 hover:text-blue-600 font-medium px-3 py-2 rounded-lg hover:bg-slate-50 transition flex items-center gap-1"><span>🎫</span> <span class="hidden md:inline">我的票券</span></button><div class="h-4 w-px bg-slate-200 mx-2"></div><span class="text-slate-700 font-medium hidden md:inline">Hi, ${state.user}</span><button onclick="logout()" class="text-sm text-slate-400 hover:text-red-500 px-2">登出</button>`
+                                : `<button onclick="navigateTo('login')" class="bg-blue-600 text-white px-5 py-2 rounded-full font-bold hover:bg-blue-700 transition shadow-md hover:shadow-lg transform hover:-translate-y-0.5">登入 / 註冊</button>`
+                            }</div></div></div>`;
+            return nav;
+        }
+        function createFooter() {
+            const footer = document.createElement('footer');
+            footer.className = 'bg-slate-900 text-slate-300 py-10 mt-auto border-t border-slate-800';
+            footer.innerHTML = `<div class="max-w-7xl mx-auto px-4 text-center"><div class="mb-4"><span class="text-2xl font-bold text-white tracking-tight">BuyTicket<span class="text-yellow-500">!</span></span></div><p class="text-sm text-slate-500 max-w-md mx-auto mb-6">我們致力於提供最流暢的購票體驗。資料來源：MSSQL Database。</p><p class="text-xs text-slate-600">© 2025 BuyTicket Inc. All rights reserved.</p></div>`;
+            return footer;
+        }
+        function renderHomePage() {
+            const div = document.createElement('div');
+            const cards = state.concerts.map(c => {
+                const action = c.soldOut ? `onclick="alert('已售完')"` : `onclick="selectConcert('${c.event_id}')"`;
+                const btnClass = c.soldOut ? "bg-slate-300 text-slate-500 cursor-not-allowed" : "bg-blue-50 text-blue-600 hover:bg-blue-600 hover:text-white";
+                return `<div class="bg-white rounded-2xl shadow-lg overflow-hidden border border-slate-100 transition-all duration-300 group hover:shadow-xl hover:-translate-y-1 cursor-pointer" ${action}><div class="relative h-48 bg-slate-100 flex items-center justify-center text-7xl overflow-hidden"><span class="transform group-hover:scale-110 transition-transform duration-500">${c.image_icon}</span></div><div class="p-6"><div class="flex justify-between items-start mb-2"><span class="text-xs font-bold px-2 py-1 rounded bg-slate-100 text-slate-600">${c.venue}</span><span class="text-sm font-bold text-blue-600">NT$ ${c.price_start} 起</span></div><h3 class="text-xl font-bold text-slate-800 mb-2 line-clamp-2 min-h-[3.5rem]">${c.name}</h3><div class="text-slate-500 text-sm space-y-1 mb-4"><p class="flex items-center gap-2">📅 ${c.date}</p></div><button class="w-full py-3 rounded-xl font-bold transition-colors ${btnClass}">立即購票 &rarr;</button></div></div>`;
+            }).join('');
+            div.innerHTML = `<div class="text-center mb-12 py-10 bg-gradient-to-b from-blue-50 to-transparent rounded-3xl"><h1 class="text-4xl md:text-5xl font-bold text-slate-900 mb-4">探索熱門活動</h1><p class="text-slate-600 text-lg">立即預訂您的專屬座位，享受極致視聽饗宴</p></div><div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-8">${cards}</div>`;
+            return div;
+        }
+        function renderSeatSelectionPage() {
+            const c = state.currentConcert;
+            const seatData = state.seatsData[c.event_id];
+            const seats = seatData ? seatData.list : [];
+            const layout = { cols: seatData ? seatData.cols : 10 };
+            
+            const div = document.createElement('div');
+            div.innerHTML = `<div class="flex flex-col lg:flex-row gap-8 items-start"><div class="flex-grow w-full bg-white p-4 md:p-8 rounded-3xl shadow-lg border border-slate-100 relative overflow-hidden"><div class="absolute top-0 left-0 w-full h-2 bg-gradient-to-r from-blue-500 via-purple-500 to-pink-500"></div><div class="flex flex-col md:flex-row justify-between items-center mb-8 gap-4"><div><h2 class="text-2xl font-bold text-slate-800">選擇座位</h2><p class="text-slate-500 text-sm">${c.venue} - 舞台方向 ↓</p></div><div class="flex gap-4 text-xs font-medium"><div class="flex items-center gap-2"><div class="w-5 h-5 rounded border border-slate-300 bg-white"></div>可選</div><div class="flex items-center gap-2"><div class="w-5 h-5 rounded bg-blue-600 border border-blue-600"></div>已選</div><div class="flex items-center gap-2"><div class="w-5 h-5 rounded bg-e2e8f0 bg-slate-200 text-slate-400 flex items-center justify-center">×</div>售出</div></div></div><div class="screen">STAGE</div><div class="flex justify-center overflow-x-auto pb-10"><div class="grid gap-2 md:gap-3 mx-auto" style="grid-template-columns: repeat(${layout.cols}, min-content);">${seats.map(seat => { const isSelected = state.selectedSeats.some(s => s.seat_id === seat.seat_id); let classList = `seat ${seat.status}`; if (isSelected) classList += ' selected'; const onClick = (seat.status !== 'available') ? '' : `onclick="toggleSeat('${seat.seat_id}')"`; const content = (seat.status !== 'available') ? '×' : seat.col_no; return `<div class="relative group"><div class="${classList}" ${onClick} title="${seat.row_no}排${seat.col_no}號 - NT$ ${seat.price}">${content}</div></div>`; }).join('')}</div></div><div class="text-center text-xs text-slate-400 mt-4">※ 建議使用電腦瀏覽器以獲得最佳選位體驗</div></div><div class="w-full lg:w-96 flex-shrink-0"><div class="bg-white p-6 rounded-3xl shadow-xl border border-slate-100 sticky top-24"><div class="flex gap-4 mb-6"><div class="w-20 h-20 bg-blue-50 rounded-xl flex items-center justify-center text-4xl flex-shrink-0">${c.image_icon}</div><div><h3 class="font-bold text-slate-800 leading-tight mb-1">${c.name}</h3><p class="text-xs text-slate-500 bg-slate-100 inline-block px-2 py-1 rounded">📅 ${c.date}</p></div></div><div class="space-y-3 mb-6 border-t border-b border-slate-100 py-4 max-h-60 overflow-y-auto">${state.selectedSeats.length === 0 ? '<p class="text-slate-400 text-center text-sm py-4">請點擊左側座位進行選擇</p>' : state.selectedSeats.map(seat => { return `<div class="flex justify-between items-center text-sm p-2 rounded-lg bg-slate-50"><div class="flex items-center gap-2"><span class="w-6 h-6 rounded-full bg-blue-600 text-white flex items-center justify-center text-xs font-bold">${seat.seat_id}</span><span class="text-slate-600">${seat.row_no}排 ${seat.col_no}號</span></div><span class="font-bold text-slate-800">NT$ ${seat.price}</span></div>`; }).join('')}</div><div class="flex justify-between items-end mb-6"><span class="text-slate-500 font-medium">總金額</span><span class="text-3xl font-bold text-blue-600">NT$ ${state.selectedSeats.reduce((sum, s) => sum + s.price, 0).toLocaleString()}</span></div><button onclick="proceedToCheckout()" class="w-full py-4 rounded-xl font-bold text-white transition-all transform active:scale-95 ${state.selectedSeats.length > 0 ? 'bg-blue-600 hover:bg-blue-700 shadow-lg shadow-blue-200' : 'bg-slate-300 cursor-not-allowed'}" ${state.selectedSeats.length === 0 ? 'disabled' : ''}>${state.selectedSeats.length > 0 ? `購買 ${state.selectedSeats.length} 張票券` : '請先選位'}</button><button onclick="navigateTo('home')" class="w-full mt-3 py-2 text-slate-500 hover:text-slate-700 text-sm font-medium">取消選位</button></div></div></div>`;
+            return div;
+        }
+        function renderCheckoutPage() { const totalPrice = state.selectedSeats.reduce((sum, s) => sum + s.price, 0); const div = document.createElement('div'); div.innerHTML = `<div class="max-w-2xl mx-auto bg-white p-8 md:p-12 rounded-3xl shadow-xl border border-slate-100"><div class="text-center mb-8"><h2 class="text-3xl font-bold text-slate-800 mb-2">確認訂單資訊</h2><p class="text-slate-500">請確認您的聯絡資訊與票券內容</p></div><div class="bg-blue-50 p-6 rounded-2xl mb-8"><h3 class="font-bold text-blue-800 mb-4 border-b border-blue-200 pb-2">訂單摘要</h3><div class="space-y-2 text-sm text-blue-900"><div class="flex justify-between"><span>活動：</span><span class="font-bold">${state.currentConcert.name}</span></div><div class="flex justify-between"><span>日期：</span><span>${state.currentConcert.date}</span></div><div class="flex justify-between"><span>地點：</span><span>${state.currentConcert.venue}</span></div><div class="flex justify-between"><span>座位：</span><span>${state.selectedSeats.map(s=>s.seat_id).join(', ')}</span></div><div class="flex justify-between pt-2 mt-2 border-t border-blue-200 text-lg"><span>總金額：</span><span class="font-bold">NT$ ${totalPrice.toLocaleString()}</span></div></div></div><form onsubmit="handleCheckout(event)" class="space-y-5"><div class="grid grid-cols-1 md:grid-cols-2 gap-5"><div><label class="block text-sm font-bold text-slate-700 mb-2">訂購人姓名</label><input type="text" id="user-name" required class="w-full px-4 py-3 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:ring-2 focus:ring-blue-500 focus:outline-none transition-all" value="${state.user || ''}"></div><div><label class="block text-sm font-bold text-slate-700 mb-2">手機號碼</label><input type="tel" id="user-phone" required class="w-full px-4 py-3 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:ring-2 focus:ring-blue-500 focus:outline-none transition-all" placeholder="09xx-xxx-xxx"></div></div><div><label class="block text-sm font-bold text-slate-700 mb-2">電子信箱</label><input type="email" id="user-email" required class="w-full px-4 py-3 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:ring-2 focus:ring-blue-500 focus:outline-none transition-all" placeholder="接收電子票券用"></div><div><label class="block text-sm font-bold text-slate-700 mb-3">付款方式</label><div class="grid grid-cols-2 gap-4"><label class="cursor-pointer border-2 border-slate-200 rounded-xl p-4 hover:border-blue-500 has-[:checked]:border-blue-500 has-[:checked]:bg-blue-50 transition"><input type="radio" name="payment" value="credit_card" class="hidden" checked><div class="font-bold text-slate-700 text-center">💳 信用卡</div></label><label class="cursor-pointer border-2 border-slate-200 rounded-xl p-4 hover:border-blue-500 has-[:checked]:border-blue-500 has-[:checked]:bg-blue-50 transition"><input type="radio" name="payment" value="transfer" class="hidden"><div class="font-bold text-slate-700 text-center">🏦 銀行轉帳</div></label></div></div><div class="pt-6 mt-8 border-t border-slate-100"><button type="submit" class="w-full bg-blue-600 text-white py-4 rounded-xl font-bold hover:bg-blue-700 shadow-lg shadow-blue-200 transition-all transform hover:-translate-y-1">確認付款</button><button type="button" onclick="navigateTo('seat-selection')" class="w-full mt-4 text-slate-500 hover:text-slate-800 font-medium">返回修改</button></div></form></div>`; return div; }
+        function renderSuccessPage() { const div = document.createElement('div'); div.innerHTML = `<div class="text-center pt-16 fade-in max-w-lg mx-auto px-4"><div class="w-24 h-24 bg-green-100 rounded-full flex items-center justify-center mx-auto mb-8 animate-bounce"><span class="text-5xl">🎉</span></div><h2 class="text-4xl font-bold text-slate-800 mb-4">購票成功！</h2><p class="text-slate-500 mb-8 text-lg">感謝您的購買。</p><div class="flex flex-col md:flex-row gap-4 justify-center"><button onclick="navigateTo('my-tickets')" class="bg-blue-600 text-white px-8 py-3 rounded-xl font-bold hover:bg-blue-700 transition shadow-lg">查看我的票券</button><button onclick="navigateTo('home')" class="bg-white text-slate-700 border border-slate-200 px-8 py-3 rounded-xl font-bold hover:bg-slate-50 transition">回到首頁</button></div></div>`; return div; }
+        function renderLoginPage() { const div = document.createElement('div'); div.innerHTML = `<div class="max-w-md mx-auto bg-white p-10 rounded-3xl shadow-xl mt-10 border border-slate-100"><div class="text-center mb-8"><span class="text-3xl font-bold text-blue-600 tracking-tight">BuyTicket<span class="text-yellow-500">!</span></span><h2 class="text-xl font-bold mt-4 text-slate-800">會員登入</h2></div><div class="space-y-4"><div><label class="block text-xs font-bold text-slate-500 uppercase mb-1">Username</label><input id="login-name" type="text" class="w-full px-4 py-3 rounded-xl border border-slate-200 focus:ring-2 focus:ring-blue-500 focus:outline-none transition" placeholder="請輸入帳號 (任意輸入)"></div><div><label class="block text-xs font-bold text-slate-500 uppercase mb-1">Password</label><input id="login-password" type="password" class="w-full px-4 py-3 rounded-xl border border-slate-200 focus:ring-2 focus:ring-blue-500 focus:outline-none transition" placeholder="********"></div><button onclick="handleLogin()" class="w-full bg-blue-600 text-white py-3 rounded-xl font-bold hover:bg-blue-700 transition shadow-lg mt-4">登入 / 註冊</button></div></div>`; return div; }
+        function renderMyTicketsPage() { const div = document.createElement('div'); div.innerHTML = `<div class="max-w-4xl mx-auto"><h1 class="text-3xl font-bold text-slate-800 mb-8 px-2">我的票券夾 <span class="text-sm font-normal text-blue-500 bg-blue-50 px-2 py-1 rounded-full">Server Sync</span></h1><div id="tickets-container" class="grid gap-6"><div class="text-center py-20 text-slate-400">正在讀取資料...</div></div></div>`; if (state.purchasedTickets.length > 0) setTimeout(() => updateTicketsUI(), 0); return div; }
+        function updateTicketsUI() { const container = document.getElementById('tickets-container'); if (!container) return; if (state.purchasedTickets.length === 0) { container.innerHTML = `<div class="text-center py-20"><div class="text-6xl mb-4 opacity-20">🎫</div><p class="text-slate-500 text-lg mb-6">您目前沒有任何有效票券</p><button onclick="navigateTo('home')" class="text-blue-600 font-bold hover:underline">去探索活動 →</button></div>`; } else { container.innerHTML = state.purchasedTickets.map(t => `<div class="bg-white p-6 rounded-2xl shadow-sm border border-slate-200 flex flex-col md:flex-row justify-between md:items-center gap-4 hover:shadow-md transition fade-in"><div class="flex gap-4 items-center"><div class="w-16 h-16 bg-blue-50 rounded-xl flex items-center justify-center text-3xl shrink-0">${t.image}</div><div><h3 class="font-bold text-lg text-slate-800">${t.concertName}</h3><p class="text-slate-500 text-sm">📅 ${t.date} | 📍 ${t.venue}</p><div class="flex gap-2 mt-2">${t.seats.map(s => `<span class="bg-slate-100 text-slate-600 text-xs font-bold px-2 py-1 rounded">${s}</span>`).join('')}</div><div class="mt-2 text-xs text-slate-400">票號: ${t.ticket_id}</div></div></div><div class="text-right border-t md:border-t-0 pt-4 md:pt-0 border-slate-100"><p class="text-xs text-slate-400 mb-1">購買時間：${new Date(t.buy_time).toLocaleDateString()}</p><p class="text-xs text-slate-400 mb-1">付款方式：${t.payment_method === 'credit_card' ? '信用卡' : '轉帳'}</p><div class="flex justify-end gap-2"><button id="refund-btn-${t.ticket_id}" onclick="window.handleRefund('${t.ticket_id}')" class="text-red-500 hover:text-red-700 text-sm font-bold border border-red-200 hover:bg-red-50 px-3 py-1 rounded-lg transition">退票</button><button class="bg-slate-800 text-white text-sm px-4 py-2 rounded-lg hover:bg-slate-900">查看 QR Code</button></div></div></div>`).join(''); } }
+
+        // 啟動應用
+        fetchEvents();
+    </script>
+</body>
+</html>
